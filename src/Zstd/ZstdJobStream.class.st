@@ -96,14 +96,14 @@ ZstdJobStream class >> timed: aBlock [
 
 { #category : 'actions' }
 ZstdJobStream >> abandon [
-	"Free me and discard my jobs (an unwind): no job of mine is left in the VM"
+	"Free me and discard my jobs (an unwind): no job of mine is left in the VM, even when freeing fails"
 
 	| pending |
-	self free.
 	pending := jobs.
 	jobs := OrderedCollection new.
-	pending do: [ :each | each discard ].
-	resultJob ifNotNil: [ :job | job isDone ifFalse: [ job discard ] ]
+	[ self free ] ensure: [
+		pending do: [ :each | each discard ].
+		resultJob ifNotNil: [ :job | job isDone ifFalse: [ job discard ] ] ]
 ]
 
 { #category : 'private' }
@@ -149,7 +149,12 @@ ZstdJobStream >> free [
 		finalizer := nil ].
 	freeing ifNil: [ ^ self ].
 	session == Smalltalk session ifFalse: [ ^ self ].
-	self class timed: [ ZstdPrimitives primStreamFree: freeing ]
+	"a stream of an earlier load of the plugin (unloaded since: its shutdown freed every stream) is not found: nothing is left to free"
+	[ self class timed: [ ZstdPrimitives primStreamFree: freeing ] ]
+		on: ZstdError
+		do: [ :error | ^ error return: self ].
+	"with AsyncJobs threads: 0 the stream's last job (which frees its zstd context and its output) waits for the stepper: wake it"
+	AsyncJobs kickStepper
 ]
 
 { #category : 'accessing' }
@@ -338,14 +343,18 @@ ZstdJobStream >> waitAll [
 
 { #category : 'waiting' }
 ZstdJobStream >> waitOldest [
-	"Wait for the oldest job not yet waited for; its failure signals the ZstdError of its code, and a job of an earlier session of the image (AsyncJobStale: the image was saved and started again while it ran) signals ZstdStale, so that `on: ZstdError` catches both"
+	"Wait for the oldest job not yet waited for; its failure signals the ZstdError of its code, a job of an earlier session of the image (AsyncJobStale: the image was saved and started again while it ran) ZstdStale, and a cancelled job (the plugin unloaded while it waited: AsyncJobs' value -4, ASYNC_E_CLOSING; or a cancel) a ZstdError, so that `on: ZstdError` catches every one"
 
 	| job |
 	job := jobs first.
 	[ job wait ]
-		on: AsyncJobFailed , AsyncJobStale
+		on: AsyncJobFailed , AsyncJobStale , AsyncJobCancelled
 		do: [ :error |
 			(error isKindOf: AsyncJobStale) ifTrue: [ ^ ZstdStale signal ].
+			(error isKindOf: AsyncJobCancelled) ifTrue: [
+				^ ZstdError signal: (job finishedValue = -4
+						   ifTrue: [ 'the ZstdPlugin was unloaded while a job of the zstd stream ran' ]
+						   ifFalse: [ 'a job of the zstd stream was cancelled' ]) ].
 			ZstdError signalCode: error code ].
 	jobs removeFirst
 ]

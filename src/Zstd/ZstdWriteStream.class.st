@@ -71,8 +71,7 @@ ZstdWriteStream >> close [
 		stream submit: buffer from: 1 to: count end: true.
 		count := 0.
 		[ stream jobs isEmpty ] whileFalse: [ self writeOldest ] ].
-	stream free.
-	closed := true
+	[ stream free ] ensure: [ closed := true ]
 ]
 
 { #category : 'private' }
@@ -92,11 +91,12 @@ ZstdWriteStream >> ensureStream [
 
 { #category : 'private' }
 ZstdWriteStream >> guard: aBlock [
-	"aBlock; when it unwinds, discard the jobs and free the stream"
+	"aBlock; when it unwinds, discard the jobs and free the stream, and I am closed. An unwind before any stream existed (an invalid level or worker count, no plugin) leaves me open: the settings can be corrected"
 
 	^ aBlock ifCurtailed: [
-		  closed := true.
-		  stream ifNotNil: [ :each | each abandon ] ]
+		  stream ifNotNil: [ :each |
+			  closed := true.
+			  each abandon ] ]
 ]
 
 { #category : 'testing' }

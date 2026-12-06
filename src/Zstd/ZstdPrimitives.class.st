@@ -6,7 +6,7 @@ I hold, on my class side, the 12 primitives of the `ZstdPlugin` of the VM (pharo
 - `primCompressorNew:workers:checksum:pledgedSize:`, `primDecompressorNew:windowLogMax:` (a stream's handle), `primStreamSubmit:input:from:to:end:key:` (at most 1 MiB, copied: the id of the job of the `AsyncJobsPlugin` that works on it), `primStreamOutputSize:`, `primStreamTake:into:at:` (and `primStreamTake:into:at:count:`, at most that many bytes), `primStreamFree:`;
 - `primErrorName:`: the plugin's name of a negative code.
 
-The data's errors are answers (negative codes), not failures. A failure signals: `ZstdUnavailable` without the plugin, `ZstdError` for a bad argument, a read-only destination, a stale stream or one that cannot take more input; a submit beyond the VM's jobs or the plugin's budget signals what `AsyncJobsPrimitives signalSubmitFailure:in:` signals (`AsyncJobsLimit`, ...).
+The data's errors are answers (negative codes), not failures. A failure signals: `ZstdUnavailable` without the plugin, `ZstdError` for a bad argument, a read-only destination, a stale stream or one that cannot take more input, no C memory or the plugin's budget of held C memory; a submit beyond the VM's jobs signals what `AsyncJobsPrimitives signalSubmitFailure:in:` signals (`AsyncJobsLimit`, ...).
 
 `isAvailable` asks `primInfo` once per session and keeps it for `staticInfo` (the versions, levels and limits). `missing:during:` makes me behave as if the VM had no plugin while a block runs (the tests).
 "
@@ -36,9 +36,9 @@ ZstdPrimitives class >> failed: errorCode in: primitiveName [
 	name == #'no modification' ifTrue: [ ^ ZstdError signal: primitiveName , ': a read-only destination' ].
 	name == #'inappropriate operation' ifTrue: [
 		^ ZstdError signal: primitiveName , ': the stream took its last input already, or an earlier job of it failed or was cancelled' ].
-	name == #'resource limit exceeded' ifTrue: [
-		^ ZstdError signal: primitiveName , ': too many streams, or the budget of the C memory the plugin holds' ].
-	name == #'insufficient C memory' ifTrue: [ ^ ZstdError signal: primitiveName , ': insufficient C memory' ].
+	name == #'resource limit exceeded' ifTrue: [ ^ ZstdError signal: primitiveName , ': too many streams' ].
+	name == #'insufficient C memory' ifTrue: [
+		^ ZstdError signal: primitiveName , ': insufficient C memory, or the budget of the C memory the plugin holds (Zstd info at: #budget)' ].
 	name == #'insufficient object memory' ifTrue: [ ^ OutOfMemory signal ].
 	^ ZstdError signal: primitiveName , ' failed: ' , name printString
 ]
@@ -108,7 +108,7 @@ ZstdPrimitives class >> primCompressorNew: level workers: workers checksum: aBoo
 
 { #category : 'primitives' }
 ZstdPrimitives class >> primContentSize: source from: start to: stop [
-	"The decompressed size that the frames of source from start to stop (at most 256 KiB) declare, -1 when one does not say, or a negative code"
+	"The decompressed size that the frames of source from start to stop declare, -1 when one does not say, or a negative code (any size: the plugin reads only the frames' headers; Zstd contentSizeOf: asks it for at most 256 KiB)"
 
 	<primitive: 'primitiveContentSize' module: 'ZstdPlugin' error: ec>
 	^ self failed: ec in: 'primitiveContentSize'
@@ -169,7 +169,7 @@ ZstdPrimitives class >> primStreamSubmit: handle input: source from: start to: s
 	<primitive: 'primitiveStreamSubmit' module: 'ZstdPlugin' error: ec>
 	| name |
 	name := AsyncJobsPrimitives errorNameOf: ec.
-	(#( #'not found' #'bad argument' #'inappropriate operation' #'no modification' ) includes: name) ifTrue: [
+	(#( #'not found' #'bad argument' #'inappropriate operation' #'no modification' #'insufficient C memory' ) includes: name) ifTrue: [
 		^ self failed: ec in: 'primitiveStreamSubmit' ].
 	^ AsyncJobsPrimitives signalSubmitFailure: ec in: 'primitiveStreamSubmit'
 ]

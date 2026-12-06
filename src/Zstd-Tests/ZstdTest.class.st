@@ -514,6 +514,125 @@ ZstdTest >> testUnavailableWithoutPlugin [
 ]
 
 { #category : 'tests' }
+ZstdTest >> testCloseInSlicesRunsWithoutKick [
+	"With AsyncJobs threads: 0, a stream closed in the middle of its frame gets its last job (which frees its context and output) run without another call of Zstd: free wakes the stepper"
+
+	| compressed stream |
+	self requirePlugin.
+	(AsyncJobs info at: #mode) == #wasm ifTrue: [ self skip: 'the VM runs the steps on WebAssembly' ].
+	compressed := Zstd compress: (self text: 4 * 1048576) level: 1.
+	AsyncJobs threads: 0.
+	stream := ZstdReadStream on: compressed readStream maxSize: 1 << 30.
+	self assert: (stream next: 10) size equals: 10.
+	"the stepper ran the jobs submitted so far and sleeps"
+	self waitUntil: [ (AsyncJobs info at: #queued) + (AsyncJobs info at: #running) = 0 ] within: 10000.
+	(Delay forMilliseconds: 100) wait.
+	stream close.
+	self assertNoJobLeftWithin: 2000
+]
+
+{ #category : 'tests' }
+ZstdTest >> testReadStreamEndAfterRestart [
+	"A read stream read to its end answers the end in a later session of the image too (simulated: its zstd stream's session replaced), instead of signalling ZstdStale from upToEnd while atEnd answers true"
+
+	| bytes stream |
+	self requirePlugin.
+	bytes := self text: 300000.
+	stream := ZstdReadStream on: (Zstd compress: bytes) readStream maxSize: bytes size.
+	self assert: stream upToEnd equals: bytes.
+	(stream instVarNamed: 'stream') instVarNamed: 'session' put: Object new.
+	self assert: stream atEnd.
+	self assert: stream next isNil.
+	self assert: stream upToEnd equals: #[  ].
+	self assert: (stream next: 5) equals: #[  ].
+	stream := ZstdReadStream on: (Zstd compress: bytes) readStream maxSize: bytes size.
+	[ stream next isNil ] whileFalse.
+	(stream instVarNamed: 'stream') instVarNamed: 'session' put: Object new.
+	self assert: stream upToEnd equals: #[  ]
+]
+
+{ #category : 'tests' }
+ZstdTest >> testReadStreamHugeCount [
+	"next: with a count far above what the frames hold answers what they hold, without allocating the count"
+
+	| bytes stream |
+	self requirePlugin.
+	stream := ZstdReadStream on: (Zstd compress: 'abc') readStream maxSize: 100.
+	self assert: (stream next: SmallInteger maxVal) equals: #[ 97 98 99 ].
+	self assert: stream atEnd.
+	"a count of several pieces, and one more than the stream holds"
+	bytes := self text: 9 * 1048576 + 5.
+	stream := ZstdReadStream on: (Zstd compress: bytes level: 1) readStream maxSize: bytes size.
+	self assert: (stream next: 3) equals: (bytes first: 3).
+	self assert: (stream next: 9 * 1048576) equals: (bytes copyFrom: 4 to: 9 * 1048576 + 3).
+	self assert: (stream next: 1 << 40) equals: (bytes last: 2).
+	self assertNoJobLeftWithin: 5000
+]
+
+{ #category : 'tests' }
+ZstdTest >> testUnloadDuringCompress [
+	"Unloading the ZstdPlugin while a synchronous compress:level: waits for its jobs: the caller gets a ZstdError (not AsyncJobs' AsyncJobCancelled, nor a second error while it unwinds), no job is left, and the plugin works again after"
+
+	| bytes errors done |
+	self requirePlugin.
+	bytes := self text: 16 * 1048576.
+	done := Semaphore new.
+	errors := OrderedCollection new.
+	[
+	[ Zstd compress: bytes level: 19 ]
+		on: Exception
+		do: [ :error |
+			errors add: error.
+			error return: nil ].
+	done signal ] forkAt: Processor activePriority - 1.
+	"let it submit and start its jobs"
+	(Delay forMilliseconds: 300) wait.
+	self assert: (AsyncJobs info at: #queued) + (AsyncJobs info at: #running) > 0.
+	Smalltalk vm unloadModule: 'ZstdPlugin'.
+	self assert: (done waitTimeoutMSecs: 10000) not.
+	self assert: errors size equals: 1.
+	self assert: (errors first isKindOf: ZstdError).
+	self assertNoJobLeftWithin: 5000.
+	self assert: (Zstd decompress: (Zstd compress: bytes level: 1) maxSize: bytes size) equals: bytes
+]
+
+{ #category : 'tests' }
+ZstdTest >> testUnloadWithOpenReadStream [
+	"Unloading the ZstdPlugin while a read stream is open: closing it signals nothing, and reading from another one opened before the unload signals a ZstdError"
+
+	| compressed first second |
+	self requirePlugin.
+	compressed := Zstd compress: (self text: 8 * 1048576) level: 1.
+	first := ZstdReadStream on: compressed readStream maxSize: 1 << 30.
+	second := ZstdReadStream on: compressed readStream maxSize: 1 << 30.
+	self assert: (first next: 10) size equals: 10.
+	self assert: (second next: 10) size equals: 10.
+	Smalltalk vm unloadModule: 'ZstdPlugin'.
+	first close.
+	self assert: first isClosed.
+	self should: [ second skip: 8 * 1048576 ] raise: ZstdError.
+	second close.
+	self assertNoJobLeftWithin: 5000
+]
+
+{ #category : 'tests' }
+ZstdTest >> testWriteStreamBadLevelStaysOpen [
+	"A write stream that fails before its zstd stream exists (an invalid level) is not closed: its settings can be corrected"
+
+	| out stream |
+	self requirePlugin.
+	out := WriteStream on: ByteArray new.
+	stream := ZstdWriteStream on: out.
+	stream level: Zstd maxLevel + 1.
+	self should: [ stream nextPutAll: 'abc'; close ] raise: ZstdError.
+	self deny: stream isClosed.
+	stream level: 3.
+	stream close.
+	self assert: stream isClosed.
+	self assert: (Zstd decompress: out contents maxSize: 10) equals: #[ 97 98 99 ]
+]
+
+{ #category : 'tests' }
 ZstdTest >> testWriteStream [
 
 	| bytes out stream frame |
