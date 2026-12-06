@@ -149,9 +149,9 @@ ZstdJobStream >> free [
 		finalizer := nil ].
 	freeing ifNil: [ ^ self ].
 	session == Smalltalk session ifFalse: [ ^ self ].
-	"a stream of an earlier load of the plugin (unloaded since: its shutdown freed every stream) is not found: nothing is left to free"
+	"a stream of an earlier load of the plugin (unloaded since: its shutdown freed every stream) is not found: nothing is left to free (primStreamFree: answers false); without the plugin nothing is left either. Any other failure is signalled"
 	[ self class timed: [ ZstdPrimitives primStreamFree: freeing ] ]
-		on: ZstdError
+		on: ZstdUnavailable
 		do: [ :error | ^ error return: self ].
 	"with AsyncJobs threads: 0 the stream's last job (which frees its zstd context and its output) waits for the stepper: wake it"
 	AsyncJobs kickStepper

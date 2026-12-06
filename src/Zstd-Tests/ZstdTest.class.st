@@ -623,6 +623,20 @@ ZstdTest >> testUnloadDuringCompress [
 ]
 
 { #category : 'tests' }
+ZstdTest >> testFreeSignalsWhatIsNotAStaleHandle [
+	"free ignores only a handle the plugin does not know (a stream of an earlier load of the plugin, freed by its shutdown): another failure of primStreamFree: (here a handle that is not an Integer) is signalled, not swallowed"
+
+	| stream |
+	self requirePlugin.
+	stream := ZstdJobStream new setHandle: 'not a handle' kind: #compressor.
+	self should: [ stream free ] raise: ZstdError.
+	self assert: stream isFree.
+	stream := ZstdJobStream new setHandle: 1 << 40 kind: #compressor.
+	stream free.
+	self assert: stream isFree
+]
+
+{ #category : 'tests' }
 ZstdTest >> testUnloadWithOpenReadStream [
 	"Unloading the ZstdPlugin while a read stream is open: closing it signals nothing, and reading from another one opened before the unload signals a ZstdError"
 

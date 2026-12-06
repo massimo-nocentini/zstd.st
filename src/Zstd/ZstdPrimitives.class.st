@@ -148,9 +148,10 @@ ZstdPrimitives class >> primInfo [
 
 { #category : 'primitives' }
 ZstdPrimitives class >> primStreamFree: handle [
-	"Cancel the jobs of the stream handle and free it (its zstd context in a last job of its lane, on the pool's thread): true"
+	"Cancel the jobs of the stream handle and free it (its zstd context in a last job of its lane, on the pool's thread): true; false when the plugin does not know handle (a stream of an earlier load of the plugin, which its shutdown freed: nothing is left to free); ZstdUnavailable without the plugin"
 
 	<primitive: 'primitiveStreamFree' module: 'ZstdPlugin' error: ec>
+	((AsyncJobsPrimitives errorNameOf: ec) == #'not found' and: [ self primInfo notNil ]) ifTrue: [ ^ false ].
 	^ self failed: ec in: 'primitiveStreamFree'
 ]
 
