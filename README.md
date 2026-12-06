@@ -72,12 +72,13 @@ Each of these answers an `AsyncJob` (package `AsyncJobs`) whose result is the By
 ## Lifecycle
 
 - The forms that wait for their jobs (`compress:...` and `decompress:maxSize:` above the synchronous sizes, `ZstdWriteStream>>#close`, the reads of `ZstdReadStream`) clean up when their caller unwinds or is terminated: they cancel and discard their jobs and free their stream, so they leave no job behind. The jobs of the `...Async:` forms belong to whoever holds them.
-- A stream (and the work behind an `AsyncJob` of Zstd) belongs to the session it was opened in. After a restart of the image it signals `ZstdStale`; open it again.
+- A stream belongs to the session it was opened in. After a restart of the image it signals `ZstdStale`; open it again. A synchronous `compress:...` or `decompress:maxSize:` that was waiting for its jobs when the image was saved signals `ZstdStale` too when the image starts again. The `AsyncJob` of the `...Async:` forms belongs to its caller and signals AsyncJobs' `AsyncJobStale` then, as it signals `AsyncJobFailed` for its other failures.
+- A process forked to compress or decompress, which nothing else references, is not collected while it waits for its jobs: AsyncJobs holds a job while a process waits for it (vm-plugins-primitives.st phase2 4b4ede2 or later).
 - `AsyncJobs threads: 0` (slice mode) runs the jobs on the VM thread, 20 ms at a time, in a process at `Processor userBackgroundPriority`. The results are the same; the image then does the work in its own time.
 
 ## Errors
 
-`ZstdError` is the root. Its `code` is the plugin's negative code when the error comes from zstd or from the data: -1001 .. -1999 are zstd's (-1000 minus its `ZSTD_ErrorCode`: -1020 corrupted data, -1022 a wrong checksum, ...), and -2001 .. are the plugin's (-2001 an output above the cap, -2002 the budget of held C memory, -2003 no C memory, -2004 an input that ends inside a frame, -2005 a stream broken by an earlier failure). `messageText` is the plugin's name of the code (`Zstd errorTextFor:`). The code is nil for an error of the image's side, such as a bad argument. The subclasses are `ZstdLimitExceeded` (-2001), `ZstdUnavailable` (no plugin) and `ZstdStale` (an earlier session). A failure of a job the caller holds is an `AsyncJobFailed` with the same codes.
+`ZstdError` is the root. Its `code` is the plugin's negative code when the error comes from zstd or from the data: -1001 .. -1999 are zstd's (-1000 minus its `ZSTD_ErrorCode`: -1020 corrupted data, -1022 a wrong checksum, ...), and -2001 .. are the plugin's (-2001 an output above the cap, -2002 the budget of held C memory, -2003 no C memory, -2004 an input that ends inside a frame, -2005 a stream broken by an earlier failure). `messageText` is the plugin's name of the code (`Zstd errorTextFor:`). The code is nil for an error of the image's side, such as a bad argument. The subclasses are `ZstdLimitExceeded` (-2001), `ZstdUnavailable` (no plugin) and `ZstdStale` (an earlier session), so `on: ZstdError` catches every error of the synchronous forms and of the streams. A failure of a job the caller holds is an `AsyncJobFailed` with the same codes (and `AsyncJobStale` after a restart).
 
 ## WebAssembly
 
@@ -85,9 +86,10 @@ The plugin is built into the WebAssembly VMs, without zstd's workers (`Zstd maxW
 
 ## Tests
 
-`Zstd-Tests`: 21 tests in `ZstdTest`. They cover the round trips at levels 1, 3, 9 and 19 with 0 and 4 workers, below and above 256 KiB, on the pool and in slice mode; ByteStrings, empty inputs and several frames; the caps (synchronous, by the jobs, a 64 MiB bomb, the streams); corrupt and truncated inputs; the async forms and their failures; the streams; terminated callers that leave no job queued or running and no stream open; and the unavailable plugin.
+`Zstd-Tests`: 23 tests in `ZstdTest`. They cover the round trips at levels 1, 3, 9 and 19 with 0 and 4 workers, below and above 256 KiB, on the pool and in slice mode; ByteStrings, empty inputs and several frames; the caps (synchronous, by the jobs, a 64 MiB bomb, the streams); corrupt and truncated inputs; the async forms and their failures; the streams; terminated callers that leave no job queued or running and no stream open; a forked caller that survives full garbage collections while it waits; jobs made stale by a simulated restart (`AsyncJobs startUp: true`), which signal `ZstdStale`; and the unavailable plugin.
 
-- With the plugin all 21 pass on Pharo 12, 13, 14 and 15 (about 10 s).
+- With the plugin all 23 pass on Pharo 12, 13, 14 and 15 (about 12 s).
+- `scripts/restart.st`, run twice on a copy of an image with Zstd, checks a real save and restart while jobs run: the waiting synchronous calls, the streams and the `AsyncJob` (see its header).
 - Without it 2 run (`testUnavailable` hides the plugin, `testUnavailableWithoutPlugin` needs a VM without it) and the others skip themselves.
 - In pharo-vm, `plugins/ZstdPlugin/tests/run-st-tests.sh <vm-dir> <image>` loads the packages and runs them (`ZSTD_EXPECT_PLUGIN=no` for a VM without the plugin).
 

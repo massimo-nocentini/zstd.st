@@ -15,7 +15,7 @@ job := Zstd compressAsync: bytes level: 3.             ""an AsyncJob: job wait a
 - `compressAsync:level:` (`compressAsync:level:workers:`), `decompressAsync:maxSize:`: the same work as an `AsyncJob` the caller holds, whose result (`wait`, `result`, `whenDone:`) is the ByteArray; its failure is an `AsyncJobFailed` whose `code` is the plugin's;
 - `isAvailable` (the `ZstdPlugin` protocol 1 and the `AsyncJobsPlugin`), `version` ('1.6.0'), `versionNumber` (10600), `minLevel`, `maxLevel`, `defaultLevel`, `maxWorkers`, `info` (a Dictionary of the plugin's counters), `contentSizeOf:` (the size the frames declare, or nil), `errorTextFor:` (the plugin's name of a code).
 
-Without the plugin, everything but `isAvailable` signals `ZstdUnavailable`: there is no zstd in Smalltalk. The errors of the data signal `ZstdError` (`code` -1001 .. -1999 for zstd's, -2001 .. for the plugin's; see `ZstdError`).
+Without the plugin, everything but `isAvailable` signals `ZstdUnavailable`: there is no zstd in Smalltalk. The errors of the data signal `ZstdError` (`code` -1001 .. -1999 for zstd's, -2001 .. for the plugin's; see `ZstdError`); a synchronous form or a stream of an earlier session of the image signals `ZstdStale`, a `ZstdError` too. Only the `AsyncJob` of the `...Async:` forms signals the errors of AsyncJobs (`AsyncJobFailed`, `AsyncJobCancelled`, `AsyncJobStale`).
 
 The synchronous forms that use jobs (`compress:...` and `decompress:maxSize:` beyond the synchronous sizes, `ZstdWriteStream>>#close`) cancel and discard their jobs and free their stream when the caller unwinds or is terminated: they leave no job behind. The jobs of the `...Async:` forms belong to whoever holds them.
 "

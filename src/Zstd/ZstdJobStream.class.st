@@ -1,7 +1,7 @@
 "
 I am one stream of the `ZstdPlugin` (a compressor or a decompressor), driven from the image: the facade `Zstd`, `ZstdWriteStream` and `ZstdReadStream` build on me. Each input chunk I am given (at most 1 MiB, copied by the plugin at the submit) becomes one `AsyncJob` of the stream's lane: natively the VM's pool runs it on a thread while the image keeps running; with `AsyncJobs threads: 0` and on WebAssembly the VM thread runs it in slices. The jobs of a stream run one at a time, in submit order. Their output stays in C memory until I take it into ByteArrays that the image allocates, in pieces of at most `takeUnit` bytes (256 KiB), so that no copy holds the VM thread long.
 
-- `submit:from:to:end:` submits a chunk (end: the last one); `jobs` are the jobs not yet waited for; `waitOldest` waits for the first (a failure of it signals the `ZstdError` of its code in the waiting process), `waitAll` for all;
+- `submit:from:to:end:` submits a chunk (end: the last one); `jobs` are the jobs not yet waited for; `waitOldest` waits for the first (a failure of it signals the `ZstdError` of its code in the waiting process, a job of an earlier session `ZstdStale`), `waitAll` for all;
 - `outputSize`, `takeChunk`, `takeInto:at:`, `takeInto:at:count:`, `takeScratch` take the output; `contents` (`contentsPrefixedBy:`) answers all of it as one ByteArray, allocated once, and `writeOutputTo:` writes it to a stream; the output stays in C memory until then, unless it grows above `heldOutputLimit` (64 MiB), when `spillIfLarge` moves it into the image;
 - `free` frees the stream (idempotent; the plugin cancels its jobs and frees its zstd context in a last job on the pool's thread); `abandon` also discards my jobs (an unwind: a terminated caller leaves no job);
 - `submitResultJob:from:to:` submits the last chunk as an `AsyncJob` whose owner is me and whose result is everything I made (`collectAsyncJob:`), for `Zstd compressAsync:level:` and `decompressAsync:maxSize:`; such a stream is freed when its result is collected or the job fails or is cancelled, and registers a `ZstdStreamFinalizer` (`registerFinalizer`), which frees it if the image drops the job without collecting its result.
@@ -338,12 +338,14 @@ ZstdJobStream >> waitAll [
 
 { #category : 'waiting' }
 ZstdJobStream >> waitOldest [
-	"Wait for the oldest job not yet waited for; its failure signals the ZstdError of its code"
+	"Wait for the oldest job not yet waited for; its failure signals the ZstdError of its code, and a job of an earlier session of the image (AsyncJobStale: the image was saved and started again while it ran) signals ZstdStale, so that `on: ZstdError` catches both"
 
 	| job |
 	job := jobs first.
 	[ job wait ]
-		on: AsyncJobFailed
-		do: [ :error | ZstdError signalCode: error code ].
+		on: AsyncJobFailed , AsyncJobStale
+		do: [ :error |
+			(error isKindOf: AsyncJobStale) ifTrue: [ ^ ZstdStale signal ].
+			ZstdError signalCode: error code ].
 	jobs removeFirst
 ]

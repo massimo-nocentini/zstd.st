@@ -377,6 +377,67 @@ ZstdTest >> testSourceKinds [
 ]
 
 { #category : 'tests' }
+ZstdTest >> testForkedCompressSurvivesGarbageCollection [
+	"A synchronous compression in a forked process that nothing references (the main use of the jobs: compressing in the background) is not collected while it waits for its jobs (AsyncJobs holds a job while a process waits for it): it answers its frame, its ensure: block runs, and no stream is left"
+
+	| bytes answer ensured |
+	self requirePlugin.
+	bytes := self text: 2 * 1048576 + 3.
+	ensured := false.
+	[ [ answer := Zstd compress: bytes level: 19 ] ensure: [ ensured := true ] ] forkAt: Processor activePriority - 1.
+	"let it submit and start its jobs"
+	(Delay forMilliseconds: 100) wait.
+	Smalltalk garbageCollect; garbageCollect.
+	self waitUntil: [ ensured ] within: 8000.
+	self assert: (Zstd decompress: answer maxSize: bytes size) equals: bytes.
+	self assertNoJobLeftWithin: 5000
+]
+
+{ #category : 'tests' }
+ZstdTest >> testStaleJobsSignalZstdStale [
+	"A synchronous Zstd compress:level: waiting for its jobs when the image starts again (simulated with AsyncJobs startUp: true, as at a resuming start: its jobs become stale) signals ZstdStale, a ZstdError, not AsyncJobs' AsyncJobStale; the job of compressAsync:level: belongs to its caller and signals AsyncJobStale"
+
+	| bytes outcome async oldIds |
+	self requirePlugin.
+	bytes := self text: 8 * 1048576.
+	async := Zstd compressAsync: bytes level: 19.
+	[ outcome := [ Zstd compress: bytes level: 19. #done ]
+		             on: Error
+		             do: [ :error | error ] ] forkAt: Processor activePriority - 1.
+	"let it submit and start its jobs"
+	(Delay forMilliseconds: 200) wait.
+	self assert: (AsyncJobs info at: #running) > 0.
+	"the VM of this test keeps the jobs that the simulated restart forgets: discard them after"
+	oldIds := (AsyncJobs classVarNamed: #Ids) values asArray.
+	[
+	AsyncJobs startUp: true.
+	self waitUntil: [ outcome notNil ] within: 5000.
+	self assert: outcome class equals: ZstdStale.
+	self assert: (outcome isKindOf: ZstdError).
+	self assert: outcome isFromEarlierSession.
+	self should: [ async wait ] raise: AsyncJobStale ] ensure: [
+		oldIds do: [ :each |
+			[ AsyncJobsPrimitives primDiscard: each ]
+				on: Error
+				do: [ :error | error return: nil ] ].
+		async discard.
+		async owner free ].
+	"the streams were freed by the unwinding (this VM still knows them)"
+	self assertNoJobLeftWithin: 10000.
+	self assert: (Zstd compress: (self text: 1000)) size > 0
+]
+
+{ #category : 'helpers' }
+ZstdTest >> waitUntil: aBlock within: milliseconds [
+
+	| deadline |
+	deadline := Time millisecondClockValue + milliseconds.
+	[ aBlock value ] whileFalse: [
+		Time millisecondClockValue > deadline ifTrue: [ ^ self fail: 'timed out' ].
+		(Delay forMilliseconds: 5) wait ]
+]
+
+{ #category : 'tests' }
 ZstdTest >> testTerminatedCompressLeavesNoJob [
 	"A process terminated inside Zstd compress:level: (level 19, 8 MiB: seconds of jobs) leaves no job queued or running in the VM, and no stream open"
 
