@@ -166,7 +166,7 @@ Zstd class >> decompress: bytes maxSize: maxSize [
 
 { #category : 'decompressing' }
 Zstd class >> decompressAsync: bytes maxSize: maxSize [
-	"An AsyncJob whose result is the bytes of every zstd frame of bytes, at most maxSize of them (the job fails with the code -2001 beyond). The whole input is copied into C memory at once"
+	"An AsyncJob whose result is the bytes of every zstd frame of bytes, at most maxSize of them (the job fails with the code -2001 beyond). The whole input is copied into C memory at once, and the whole output stays there until the result is collected (nothing is moved into the image, unlike decompress:maxSize: past 64 MiB): it counts in full in the plugin's budget of held C memory (info at: #budget, 2 GiB natively, 256 MiB on WebAssembly), and the job fails with the code -2002 when it passes what is left of it, whatever maxSize"
 
 	| source stream |
 	self checkAvailable.

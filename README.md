@@ -53,7 +53,7 @@ job whenDone: [ :finished | finished result ... ].     "or: job wait"
 job := Zstd decompressAsync: compressed maxSize: 1 << 30.
 ```
 
-Each of these answers an `AsyncJob` (package `AsyncJobs`) whose result is the ByteArray. The whole input is copied into C memory at once. A failure is an `AsyncJobFailed` whose `code` is the plugin's; a stream broken by an earlier failure reports -2005 with the first failure in its text. The stream is freed when the result is collected or the job fails. When the job is dropped without its result, the stream is freed once the image collects the job (`ZstdStreamFinalizer`).
+Each of these answers an `AsyncJob` (package `AsyncJobs`) whose result is the ByteArray. The whole input is copied into C memory at once, and the whole output stays there until the result is collected: unlike the synchronous forms, nothing is moved into the image past 64 MiB, so the output of an async form counts in full in the plugin's budget of held C memory (2 GiB natively, 256 MiB on WebAssembly, `Zstd info at: #budget`, shared by every stream): a `decompressAsync:maxSize:` whose output passes what is left of it fails with -2002 (the budget), whatever its `maxSize`. Use `decompress:maxSize:` or a `ZstdReadStream` for outputs that large. A failure is an `AsyncJobFailed` whose `code` is the plugin's; a stream broken by an earlier failure reports -2005 with the first failure in its text. The stream is freed when the result is collected or the job fails. When the job is dropped without its result, the stream is freed once the image collects the job (`ZstdStreamFinalizer`).
 
 ### Streams
 
