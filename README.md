@@ -1,0 +1,99 @@
+# zstd.st
+
+[zstd](https://facebook.github.io/zstd) 1.6.0 for Pharo 12, 13, 14 and 15 (64-bit), run in C by the `ZstdPlugin` of the VM ([massimo-nocentini/pharo-vm](https://github.com/massimo-nocentini/pharo-vm), `plugins/ZstdPlugin`, `plugins/AsyncJobsPlugin`). A large input is compressed or decompressed by jobs on the VM's pool of threads while the image keeps running.
+
+The plugin contains zstd itself (compression, decompression and zstd's own worker threads natively; compression and decompression without workers on WebAssembly). There is no FFI and no zstd in Smalltalk: without the plugin every entry signals `ZstdUnavailable`. Pharo's `GZipWriteStream` and `GZipReadStream` are left alone.
+
+## Requirements
+
+- Pharo 12, 13, 14 or 15, 64-bit;
+- a VM with the `ZstdPlugin` and the `AsyncJobsPlugin` (the VMs of massimo-nocentini/pharo-vm, natively and on WebAssembly);
+- the group `Async` of [vm-plugins-primitives.st](https://github.com/massimo-nocentini/vm-plugins-primitives.st) (the packages `VM-Plugins-Services` and `AsyncJobs`: the image's half of the asynchronous jobs), which the baseline loads.
+
+## Loading
+
+```smalltalk
+Metacello new
+	baseline: 'Zstd';
+	repository: 'github://massimo-nocentini/zstd.st:master/src';
+	load.
+```
+
+or `repository: 'tonel:///path/to/zstd.st/src'` for a local clone; to take vm-plugins-primitives.st from a local clone too, load its group `Async` from there and lock it first:
+
+```smalltalk
+Metacello new baseline: 'VMPluginsPrimitives'; repository: 'tonel:///path/to/vm-plugins-primitives.st/src'; load: #( 'Async' ).
+Metacello new baseline: 'VMPluginsPrimitives'; repository: 'tonel:///path/to/vm-plugins-primitives.st/src'; lock.
+```
+
+The groups are `Core` (the package `Zstd`), `Tests` (`Zstd-Tests`), `Benchmarks` (`Zstd-Benchmarks`, not loaded by default) and `default` (`Core` and `Tests`).
+
+## Compressing and decompressing
+
+```smalltalk
+compressed := Zstd compress: bytes.                         "level 3, zstd's default"
+compressed := Zstd compress: bytes level: 19.
+compressed := Zstd compress: bytes level: 3 workers: 4.     "zstd's own threads too"
+bytes := Zstd decompress: compressed maxSize: 100 * 1024 * 1024.
+bytes zstdCompressed. bytes zstdCompressedLevel: 9. compressed zstdDecompressedMaxSize: 1 << 30.
+```
+
+- `compress:...` makes one zstd frame with the input's size and a checksum. Its argument is a ByteArray or a ByteString (a ByteSymbol or an instance of a subclass of ByteArray is copied first). Levels go from `Zstd minLevel` to `Zstd maxLevel` (22).
+- `decompress:maxSize:` decompresses every frame of its input, one after the other. The cap is mandatory: a few kilobytes may expand to gigabytes, and beyond the cap `ZstdLimitExceeded` is signalled after at most one byte more of work.
+- An input of at most 256 KiB is compressed by one synchronous call of the plugin. A decompression is synchronous too when its input is at most 256 KiB and its frames declare at most 1 MiB.
+- Anything larger is cut into chunks of 1 MiB, each worked on by one job of a zstd stream (three submitted ahead). Natively these jobs run on the VM's pool of threads: **the caller waits, the image does not**. Other processes, the UI among them, run meanwhile.
+- The output of the jobs stays in C memory until the end, then it is answered as one ByteArray. That ByteArray is allocated once and filled 256 KiB at a time, so that no single call holds the VM thread long. Past 64 MiB of output, the output is moved into the image as it comes, so that the plugin's budget of held memory (2 GiB natively, 256 MiB on WebAssembly) is not reached.
+- `workers:` (0 by default, at most `Zstd maxWorkers`: min(4, CPUs) natively, 0 on WebAssembly) lets zstd compress with that many threads of its own. The frames differ from those made without workers; both decompress to the same bytes.
+
+### Jobs the caller holds
+
+```smalltalk
+job := Zstd compressAsync: bytes level: 3.
+job whenDone: [ :finished | finished result ... ].     "or: job wait"
+job := Zstd decompressAsync: compressed maxSize: 1 << 30.
+```
+
+Each of these answers an `AsyncJob` (package `AsyncJobs`) whose result is the ByteArray. The whole input is copied into C memory at once. A failure is an `AsyncJobFailed` whose `code` is the plugin's; a stream broken by an earlier failure reports -2005 with the first failure in its text. The stream is freed when the result is collected or the job fails. When the job is dropped without its result, the stream is freed once the image collects the job (`ZstdStreamFinalizer`).
+
+### Streams
+
+```smalltalk
+(ZstdWriteStream on: aBinaryWriteStream)
+	level: 3; workers: 0; checksum: true; pledgedSize: -1;
+	nextPutAll: bytes;
+	close.
+(ZstdReadStream on: aBinaryReadStream maxSize: 1 << 30) upToEnd.
+```
+
+- `ZstdWriteStream` gathers its input into chunks of 1 MiB, each compressed by a job, with at most two in flight. The output of a job is written to the target by the writing process when the job ends. `close` ends the frame, writes the rest and frees the stream; the target is not closed.
+- `ZstdReadStream` reads its source 1 MiB at a time, each chunk decompressed by a job, with at most two in flight. It understands `next`, `next:`, `skip:`, `upToEnd`, `atEnd` and `close`, and `windowLogMax:` (10 .. 27) caps the window that a frame may ask for. An input that ends inside a frame signals the `ZstdError` -2004.
+
+## Lifecycle
+
+- The forms that wait for their jobs (`compress:...` and `decompress:maxSize:` above the synchronous sizes, `ZstdWriteStream>>#close`, the reads of `ZstdReadStream`) clean up when their caller unwinds or is terminated: they cancel and discard their jobs and free their stream, so they leave no job behind. The jobs of the `...Async:` forms belong to whoever holds them.
+- A stream (and the work behind an `AsyncJob` of Zstd) belongs to the session it was opened in. After a restart of the image it signals `ZstdStale`; open it again.
+- `AsyncJobs threads: 0` (slice mode) runs the jobs on the VM thread, 20 ms at a time, in a process at `Processor userBackgroundPriority`. The results are the same; the image then does the work in its own time.
+
+## Errors
+
+`ZstdError` is the root. Its `code` is the plugin's negative code when the error comes from zstd or from the data: -1001 .. -1999 are zstd's (-1000 minus its `ZSTD_ErrorCode`: -1020 corrupted data, -1022 a wrong checksum, ...), and -2001 .. are the plugin's (-2001 an output above the cap, -2002 the budget of held C memory, -2003 no C memory, -2004 an input that ends inside a frame, -2005 a stream broken by an earlier failure). `messageText` is the plugin's name of the code (`Zstd errorTextFor:`). The code is nil for an error of the image's side, such as a bad argument. The subclasses are `ZstdLimitExceeded` (-2001), `ZstdUnavailable` (no plugin) and `ZstdStale` (an earlier session). A failure of a job the caller holds is an `AsyncJobFailed` with the same codes.
+
+## WebAssembly
+
+The plugin is built into the WebAssembly VMs, without zstd's workers (`Zstd maxWorkers` is 0, and `workers:` is clamped). The VM runs the steps of the jobs between its slices, so the image keeps running there too. A wait inside an FFI callback signals `VMWaitInCallback`, because no step runs until the callback returns.
+
+## Tests
+
+`Zstd-Tests`: 21 tests in `ZstdTest`. They cover the round trips at levels 1, 3, 9 and 19 with 0 and 4 workers, below and above 256 KiB, on the pool and in slice mode; ByteStrings, empty inputs and several frames; the caps (synchronous, by the jobs, a 64 MiB bomb, the streams); corrupt and truncated inputs; the async forms and their failures; the streams; terminated callers that leave no job queued or running and no stream open; and the unavailable plugin.
+
+- With the plugin all 21 pass on Pharo 12, 13, 14 and 15 (about 10 s).
+- Without it 2 run (`testUnavailable` hides the plugin, `testUnavailableWithoutPlugin` needs a VM without it) and the others skip themselves.
+- In pharo-vm, `plugins/ZstdPlugin/tests/run-st-tests.sh <vm-dir> <image>` loads the packages and runs them (`ZSTD_EXPECT_PLUGIN=no` for a VM without the plugin).
+
+## Benchmarks
+
+`ZstdBenchmark` (package `Zstd-Benchmarks`) holds the measurements of the gate G-A of the asynchronous jobs, and `scripts/gate-ga.st` runs them on the 46.8 MB `.sources` of Pharo 15 (see its header). Measured: a 1 ms ticker during a compression, a CPU-bound loop beside it, the round trips of the jobs, the calls that hold the VM thread, the decompressions, 4 workers, and `GZipWriteStream`. The numbers are in pharo-vm's `plugins/ZstdPlugin/README.md`.
+
+## Licence
+
+MIT (`LICENSE`). zstd itself (BSD-3-Clause, the BSD option of its dual licence) lives in the VM.
