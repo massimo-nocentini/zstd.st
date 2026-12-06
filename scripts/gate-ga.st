@@ -12,7 +12,14 @@ during the compression, which runs one priority above), M3 (the compression alon
 trips of jobs), M4 (the calls that hold the VM thread), M5 (decompression, one-shot, ZstdReadStream upToEnd and
 ZstdReadStream readInto:startingAt:count: 1 MiB at a time into one buffer, with the ticker), M6 (level 3 with 4 zstd workers, with the ticker), M7 (GZipWriteStream). Every
 result is a line 'RESULT <part> <mode> <name> <values...>'. Ends with Smalltalk quitPrimitive (never
-saves)."
+saves).
+
+M5 depends on what ran before it in the image: its first one-shot decompression allocates the 47 MB
+answer in an old space that has not held one yet, which grows old space and runs a global GC on the
+VM thread (about 100 ms), and holds the ticker far lower than the runs after it (41-43 % against
+84-91 % on pharo-12-zstd 681ca0d55); after M1-M4 old space has grown already and the first run looks
+like the others.  So run M5 alone too (ZSTD_GATE_PARTS=M5), in a fresh launch, for its cold first
+run: each part prints its runs in order, the first one first."
 
 | environment out lineEnd sources mode runs parts result report idle iterations compressed say |
 environment := OSEnvironment current.
