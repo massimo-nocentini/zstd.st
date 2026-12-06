@@ -7,12 +7,16 @@ twice on a COPY of an image that has Zstd, with the same VM:
 
 Run 1 starts, and saves while they run: a forked synchronous `Zstd compress:level:` (level 19, 8 MiB:
 seconds of jobs) and a forked `Zstd decompress:maxSize:` (16 MiB), both waiting for their jobs; a
-ZstdWriteStream with 3 MiB submitted at level 19; a ZstdReadStream with 5 bytes read; the AsyncJob
-of `Zstd compressAsync:level:`.  Run 2, in the new session: the two forked calls signalled
-ZstdStale (a ZstdError, caught by `on: ZstdError`; the decompression may end before the save, and
-then answered its size); the write stream's close and the read stream's upToEnd signal ZstdStale; the AsyncJob signals AsyncJobStale (it belongs to its caller,
+ZstdWriteStream with 3 MiB submitted at level 3; a ZstdReadStream with 5 bytes read; the AsyncJob
+of `Zstd compressAsync:level:`.  Run 2, in the new session: the forked compression signalled
+ZstdStale (a ZstdError, caught by `on: ZstdError`); the decompression signalled ZstdStale too, or
+answered its size: its jobs may end before the save, or between the moment run 1 reads its state
+and the snapshot, after which nothing of it touches the plugin (its last job's output is in the
+image); the write stream's close and the read stream's upToEnd signal ZstdStale; the AsyncJob signals AsyncJobStale (it belongs to its caller,
 as AsyncJobFailed does); a new compression and decompression work; the plugin has no stream open
-and the pool no job once they are done.  Prints 'Zstd restart ok' and exits 0, or 'Zstd restart
+and the pool no job once they are done.  The write stream is at level 3, not 19: three level-19
+contexts (some 90 MB each) and the 16 MiB decompression do not fit the plugin's budget of held C
+memory on WebAssembly (256 MiB), where a submit then failed with a ZstdError before the save.  Prints 'Zstd restart ok' and exits 0, or 'Zstd restart
 FAILED ...' and exits 1.  No exclamation mark in this file: the chunk reader of st would split there."
 
 | out phase failures check |
@@ -32,7 +36,7 @@ phase = 0
 			       [ stream position < (16 * 1048576 - text size) ] whileTrue: [ stream nextPutAll: text ] ].
 		compressed := Zstd compress: big level: 1.
 		writer := ZstdWriteStream on: (WriteStream on: ByteArray new).
-		writer level: 19.
+		writer level: 3.
 		writer nextPutAll: (big first: 3 * 1048576).
 		reader := ZstdReadStream on: (ReadStream on: compressed) maxSize: big size.
 		check value: (reader next: 5) = (big first: 5) value: 'the read stream''s first bytes'.
@@ -64,11 +68,11 @@ phase = 0
 		[ ((Smalltalk globals at: #ZstdRestartCompress) ~~ #running and: [ (Smalltalk globals at: #ZstdRestartDecompress) ~~ #running ])
 			or: [ Time millisecondClockValue > deadline ] ] whileFalse: [ (Delay forMilliseconds: 10) wait ].
 		check value: (Smalltalk globals at: #ZstdRestartCompress) == #ZstdStale value: 'the compression got ' , (Smalltalk globals at: #ZstdRestartCompress) printString.
-		"the decompression may have ended before the save: then it answered its size"
+		"the decompression may have ended before the save: then it answered its size; running when run 1 read it, it may still end before the snapshot (WebAssembly: its jobs take about the 200 ms run 1 waits)"
 		check
-			value: ((Smalltalk globals at: #ZstdRestartDecompressAtSave) == #running
-					 ifTrue: [ (Smalltalk globals at: #ZstdRestartDecompress) == #ZstdStale ]
-					 ifFalse: [ (Smalltalk globals at: #ZstdRestartDecompress) = (Smalltalk globals at: #ZstdRestartBigSize) ])
+			value: ((Smalltalk globals at: #ZstdRestartDecompress) = (Smalltalk globals at: #ZstdRestartBigSize)
+				 or: [ (Smalltalk globals at: #ZstdRestartDecompressAtSave) == #running
+						 and: [ (Smalltalk globals at: #ZstdRestartDecompress) == #ZstdStale ] ])
 			value: 'the decompression got ' , (Smalltalk globals at: #ZstdRestartDecompress) printString , ' (at the save: '
 				, (Smalltalk globals at: #ZstdRestartDecompressAtSave) printString , ')'.
 		stale := [ :label :block |

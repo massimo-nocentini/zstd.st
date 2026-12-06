@@ -395,21 +395,28 @@ ZstdTest >> testForkedCompressSurvivesGarbageCollection [
 
 { #category : 'tests' }
 ZstdTest >> testStaleJobsSignalZstdStale [
-	"A synchronous Zstd compress:level: waiting for its jobs when the image starts again (simulated with AsyncJobs startUp: true, as at a resuming start: its jobs become stale) signals ZstdStale, a ZstdError, not AsyncJobs' AsyncJobStale; the job of compressAsync:level: belongs to its caller and signals AsyncJobStale"
+	"A synchronous Zstd compress:level: waiting for its jobs when the image starts again (simulated with AsyncJobs forgetSession and startUp: true, as at a resuming start: its jobs become stale) signals ZstdStale, a ZstdError, not AsyncJobs' AsyncJobStale; the job of compressAsync:level: belongs to its caller and signals AsyncJobStale. startUp: true alone does nothing in the session that it already reset (AsyncJobs resets a session once): without forgetSession the compression ran to its end, natively, or past the 5 s of the wait, on WebAssembly"
 
-	| bytes outcome async oldIds |
+	| bytes outcome async oldIds started ids submitted |
 	self requirePlugin.
 	bytes := self text: 8 * 1048576.
 	async := Zstd compressAsync: bytes level: 19.
-	[ outcome := [ Zstd compress: bytes level: 19. #done ]
-		             on: Error
-		             do: [ :error | error ] ] forkAt: Processor activePriority - 1.
-	"let it submit and start its jobs"
-	(Delay forMilliseconds: 200) wait.
-	self assert: (AsyncJobs info at: #running) > 0.
+	ids := AsyncJobs classVarNamed: #Ids.
+	submitted := ids size.
+	started := Semaphore new.
+	[
+	started signal.
+	outcome := [ Zstd compress: bytes level: 19. #done ]
+		           on: Error
+		           do: [ :error | error ] ] forkAt: Processor activePriority - 1.
+	started wait.
+	"until it submitted its first job (it has 8 jobs of 1 MiB at level 19 to wait for: seconds of work, natively too)"
+	self waitUntil: [ ids size > submitted ] within: 5000.
+	self assert: outcome isNil.
 	"the VM of this test keeps the jobs that the simulated restart forgets: discard them after"
 	oldIds := (AsyncJobs classVarNamed: #Ids) values asArray.
 	[
+	AsyncJobs forgetSession.
 	AsyncJobs startUp: true.
 	self waitUntil: [ outcome notNil ] within: 5000.
 	self assert: outcome class equals: ZstdStale.
