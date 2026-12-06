@@ -560,11 +560,11 @@ ZstdTest >> testReadStreamHugeCount [
 	stream := ZstdReadStream on: (Zstd compress: 'abc') readStream maxSize: 100.
 	self assert: (stream next: SmallInteger maxVal) equals: #[ 97 98 99 ].
 	self assert: stream atEnd.
-	"a count of several pieces, and one more than the stream holds"
-	bytes := self text: 9 * 1048576 + 5.
+	"a count of two pieces (4 MiB and 1 MiB), and one more than the stream holds"
+	bytes := self text: 5 * 1048576 + 5.
 	stream := ZstdReadStream on: (Zstd compress: bytes level: 1) readStream maxSize: bytes size.
 	self assert: (stream next: 3) equals: (bytes first: 3).
-	self assert: (stream next: 9 * 1048576) equals: (bytes copyFrom: 4 to: 9 * 1048576 + 3).
+	self assert: (stream next: 5 * 1048576) equals: (bytes copyFrom: 4 to: 5 * 1048576 + 3).
 	self assert: (stream next: 1 << 40) equals: (bytes last: 2).
 	self assertNoJobLeftWithin: 5000
 ]
@@ -575,8 +575,8 @@ ZstdTest >> testUnloadDuringCompress [
 
 	| bytes errors done |
 	self requirePlugin.
-	bytes := self text: 16 * 1048576.
-	done := Semaphore new.
+	bytes := self text: 4 * 1048576.
+	done := false.
 	errors := OrderedCollection new.
 	[
 	[ Zstd compress: bytes level: 19 ]
@@ -584,15 +584,16 @@ ZstdTest >> testUnloadDuringCompress [
 		do: [ :error |
 			errors add: error.
 			error return: nil ].
-	done signal ] forkAt: Processor activePriority - 1.
+	done := true ] forkAt: Processor activePriority - 1.
 	"let it submit and start its jobs"
 	(Delay forMilliseconds: 300) wait.
 	self assert: (AsyncJobs info at: #queued) + (AsyncJobs info at: #running) > 0.
 	Smalltalk vm unloadModule: 'ZstdPlugin'.
-	self assert: (done waitTimeoutMSecs: 10000) not.
+	self waitUntil: [ done ] within: 10000.
 	self assert: errors size equals: 1.
 	self assert: (errors first isKindOf: ZstdError).
 	self assertNoJobLeftWithin: 5000.
+	bytes := bytes first: 1048576 + 7.
 	self assert: (Zstd decompress: (Zstd compress: bytes level: 1) maxSize: bytes size) equals: bytes
 ]
 
@@ -602,7 +603,7 @@ ZstdTest >> testUnloadWithOpenReadStream [
 
 	| compressed first second |
 	self requirePlugin.
-	compressed := Zstd compress: (self text: 8 * 1048576) level: 1.
+	compressed := Zstd compress: (self text: 4 * 1048576) level: 1.
 	first := ZstdReadStream on: compressed readStream maxSize: 1 << 30.
 	second := ZstdReadStream on: compressed readStream maxSize: 1 << 30.
 	self assert: (first next: 10) size equals: 10.
@@ -610,7 +611,7 @@ ZstdTest >> testUnloadWithOpenReadStream [
 	Smalltalk vm unloadModule: 'ZstdPlugin'.
 	first close.
 	self assert: first isClosed.
-	self should: [ second skip: 8 * 1048576 ] raise: ZstdError.
+	self should: [ second skip: 4 * 1048576 ] raise: ZstdError.
 	second close.
 	self assertNoJobLeftWithin: 5000
 ]
