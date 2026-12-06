@@ -35,7 +35,10 @@ ZstdPrimitives class >> failed: errorCode in: primitiveName [
 	name == #'bad argument' ifTrue: [ ^ ZstdError signal: primitiveName , ': a bad argument' ].
 	name == #'no modification' ifTrue: [ ^ ZstdError signal: primitiveName , ': a read-only destination' ].
 	name == #'inappropriate operation' ifTrue: [
-		^ ZstdError signal: primitiveName , ': the stream took its last input already, or an earlier job of it failed or was cancelled' ].
+		"(the tag lets ZstdJobStream tell this refusal from the others)"
+		^ ZstdError new
+			  tag: name;
+			  signal: primitiveName , ': the stream took its last input already, or an earlier job of it failed or was cancelled' ].
 	name == #'resource limit exceeded' ifTrue: [ ^ ZstdError signal: primitiveName , ': too many streams' ].
 	name == #'insufficient C memory' ifTrue: [
 		^ ZstdError signal: primitiveName , ': insufficient C memory, or the budget of the C memory the plugin holds (Zstd info at: #budget)' ].

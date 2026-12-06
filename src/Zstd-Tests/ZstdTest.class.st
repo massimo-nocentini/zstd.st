@@ -163,6 +163,20 @@ ZstdTest >> testBudgetRefusesWorkersWithItsCode [
 ]
 
 { #category : 'tests' }
+ZstdTest >> testBadSubmitDoesNotWaitForTheJobs [
+	"A submit that the plugin refuses for another reason than a broken stream (here a bad argument) signals at once: the stream's jobs are not waited for (only the refusal of a stream that an earlier job broke waits for them, to signal that job's failure)"
+
+	| stream |
+	self requirePlugin.
+	stream := ZstdJobStream compressorLevel: 19 workers: 0 checksum: false pledgedSize: -1.
+	[
+	stream submit: (self text: 1048576) from: 1 to: 1048576 end: false.
+	self should: [ stream submit: (ByteArray new: 10) from: 1 to: 20 end: false ] raise: ZstdError.
+	self assert: stream jobs size equals: 1 ] ensure: [ stream abandon ].
+	self assertNoJobLeftWithin: 10000
+]
+
+{ #category : 'tests' }
 ZstdTest >> testCap [
 
 	| bytes compressed |
