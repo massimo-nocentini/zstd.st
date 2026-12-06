@@ -1,7 +1,7 @@
 "
 I am one stream of the `ZstdPlugin` (a compressor or a decompressor), driven from the image: the facade `Zstd`, `ZstdWriteStream` and `ZstdReadStream` build on me. Each input chunk I am given (at most 1 MiB, copied by the plugin at the submit) becomes one `AsyncJob` of the stream's lane: natively the VM's pool runs it on a thread while the image keeps running; with `AsyncJobs threads: 0` and on WebAssembly the VM thread runs it in slices. The jobs of a stream run one at a time, in submit order. Their output stays in C memory until I take it into ByteArrays that the image allocates, in pieces of at most `takeUnit` bytes (256 KiB), so that no copy holds the VM thread long.
 
-- `submit:from:to:end:` submits a chunk (end: the last one); `jobs` are the jobs not yet waited for; `waitOldest` waits for the first (a failure of it signals the `ZstdError` of its code in the waiting process, a job of an earlier session `ZstdStale`), `waitAll` for all;
+- `submit:from:to:end:` submits a chunk (end: the last one; a refused submit first waits for my jobs, so that the failure of an earlier one, which broke the stream, is signalled with its code rather than the refusal); `jobs` are the jobs not yet waited for; `waitOldest` waits for the first (a failure of it signals the `ZstdError` of its code in the waiting process, a job of an earlier session `ZstdStale`), `waitAll` for all;
 - `outputSize`, `takeChunk`, `takeInto:at:`, `takeInto:at:count:`, `takeScratch` take the output; `contents` (`contentsPrefixedBy:`) answers all of it as one ByteArray, allocated once, and `writeOutputTo:` writes it to a stream; the output stays in C memory until then, unless it grows above `heldOutputLimit` (64 MiB), when `spillIfLarge` moves it into the image;
 - `free` frees the stream (idempotent; the plugin cancels its jobs and frees its zstd context in a last job on the pool's thread); `abandon` also discards my jobs (an unwind: a terminated caller leaves no job);
 - `submitResultJob:from:to:` submits the last chunk as an `AsyncJob` whose owner is me and whose result is everything I made (`collectAsyncJob:`), for `Zstd compressAsync:level:` and `decompressAsync:maxSize:`; such a stream is freed when its result is collected or the job fails or is cancelled, and registers a `ZstdStreamFinalizer` (`registerFinalizer`), which frees it if the image drops the job without collecting its result.
@@ -226,8 +226,14 @@ ZstdJobStream >> submitJob: job input: bytes from: start to: stop end: aBoolean 
 
 	self checkSession.
 	handle ifNil: [ ^ ZstdError signal: 'the zstd stream is closed' ].
+	[
 	job submitWith: [ :key |
-		self class timed: [ ZstdPrimitives primStreamSubmit: handle input: bytes from: start to: stop end: aBoolean key: key ] ].
+		self class timed: [ ZstdPrimitives primStreamSubmit: handle input: bytes from: start to: stop end: aBoolean key: key ] ] ]
+		on: ZstdError
+		do: [ :error |
+			"the plugin refuses a submit once an earlier job of mine failed (the stream is broken): that job's failure, with its code, is the error, and it may come first (a step that fails at once, as one the budget refuses), so my jobs are waited for before the refusal is passed on"
+			self waitAll.
+			error pass ].
 	jobs addLast: job
 ]
 

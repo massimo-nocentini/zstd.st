@@ -142,6 +142,27 @@ ZstdTest >> testAsyncFailures [
 ]
 
 { #category : 'tests' }
+ZstdTest >> testBudgetRefusesWorkersWithItsCode [
+	"A compression with zstd workers whose context the plugin's budget of held C memory cannot hold (level 22 with 2 workers for 64 MiB: zstd estimates some 2.2 GB, the budget is 2 GiB natively) fails with the code -2002, as every step beyond the budget: the ZstdError of the synchronous form, and the error of compressAsync: (never a ZstdError without a code, the refusal of a later submit)"
+
+	| bytes |
+	self requirePlugin.
+	Zstd maxWorkers < 2 ifTrue: [ ^ self skip: 'fewer than 2 zstd workers on this VM' ].
+	(Zstd info at: #budget) > (1 bitShift: 31) ifTrue: [ ^ self skip: 'a budget above 2 GiB' ].
+	bytes := ByteArray new: 64 * 1048576.
+	self
+		assert: ([ Zstd compress: bytes level: 22 workers: 2. nil ]
+				 on: ZstdError
+				 do: [ :error | error return: error code ])
+		equals: -2002.
+	"64 jobs: the first fails with -2002 and breaks the stream; a submit after it signals that failure (a ZstdError of compressAsync:), or the AsyncJob, the last job, fails with -2005 (testAsyncFailures)"
+	self assert: (#( -2002 -2005 ) includes: ([ (Zstd compressAsync: bytes level: 22 workers: 2) wait. nil ]
+			  on: ZstdError , AsyncJobFailed
+			  do: [ :error | error return: error code ])).
+	self assertNoJobLeftWithin: 5000
+]
+
+{ #category : 'tests' }
 ZstdTest >> testCap [
 
 	| bytes compressed |
