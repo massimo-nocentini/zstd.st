@@ -532,6 +532,31 @@ ZstdTest >> testCloseInSlicesRunsWithoutKick [
 ]
 
 { #category : 'tests' }
+ZstdTest >> testSliceModeRunsTheNextJobOfALane [
+	"threads: 0 while a job of a stream runs on a worker and its next job waits behind it in the stream's lane, with a process already waiting for that next job: when the first one ends, the next one is runnable with no submit, and the dispatcher's drain wakes the stepper for it (AsyncJobs class>>#drainInto:)"
+
+	| data stream first second done |
+	self requirePlugin.
+	(AsyncJobs info at: #mode) == #wasm ifTrue: [ self skip: 'the VM runs the steps on WebAssembly' ].
+	data := self text: 1048576.
+	AsyncJobs threads: 2.
+	stream := ZstdJobStream compressorLevel: 19 workers: 0 checksum: false pledgedSize: -1.
+	[
+	first := stream submit: data from: 1 to: data size end: false.
+	second := stream submit: data from: 1 to: data size end: true.
+	done := Semaphore new.
+	[
+	[ second wait ]
+		on: Error
+		do: [ :error | error return: nil ].
+	done signal ] forkAt: Processor userSchedulingPriority + 1.
+	first isDone ifTrue: [ self skip: 'the first job ended before threads: 0' ].
+	AsyncJobs threads: 0.
+	self deny: (done waitTimeoutSeconds: 5).
+	self assert: second state equals: #done ] ensure: [ stream free ]
+]
+
+{ #category : 'tests' }
 ZstdTest >> testReadStreamEndAfterRestart [
 	"A read stream read to its end answers the end in a later session of the image too (simulated: its zstd stream's session replaced), instead of signalling ZstdStale from upToEnd while atEnd answers true"
 
