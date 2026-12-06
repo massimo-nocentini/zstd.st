@@ -5,10 +5,10 @@ I decompress the zstd frames read from a binary read stream (`on:maxSize:`), one
 (ZstdReadStream on: aBinaryReadStream maxSize: 100 * 1024 * 1024) upToEnd
 ```
 
-- `next` (a byte, nil at the end), `next:` (a ByteArray of at most that many bytes, fewer at the end), `upToEnd`, `atEnd`, `skip:`, `close` (frees the stream; the source is not closed), `isClosed`;
+- `next` (a byte, nil at the end), `next:` (a ByteArray of at most that many bytes, fewer at the end), `readInto:startingAt:count:` (into a ByteArray the reader owns: the count read, fewer at the end; nothing is allocated), `upToEnd`, `atEnd`, `skip:`, `close` (frees the stream; the source is not closed), `isClosed`;
 - `windowLogMax:` (before the first read: 10 .. 27, the largest window, 2^n bytes, a frame may ask for; 27 by default).
 
-I read the source 1 MiB at a time; each chunk becomes a job of my stream's lane (at most two in flight), which natively the VM's pool decompresses while the image goes on. The output is taken in pieces of at most 256 KiB. An input that ends inside a frame signals the `ZstdError` -2004 at its end. My stream is freed as soon as its last output was taken. If the reader unwinds or is terminated inside my methods, my jobs are discarded and my stream is freed; a stream dropped without `close` is freed when the image collects it.
+I read the source 1 MiB at a time; each chunk becomes a job of my stream's lane (at most two in flight), which natively the VM's pool decompresses while the image goes on. The output is taken in pieces of at most 256 KiB into one buffer of mine, allocated once (a stream that allocated a new piece each time would make the image collect its old space every few dozen megabytes). An input that ends inside a frame signals the `ZstdError` -2004 at its end. My stream is freed as soon as its last output was taken. If the reader unwinds or is terminated inside my methods, my jobs are discarded and my stream is freed; a stream dropped without `close` is freed when the image collects it.
 "
 Class {
 	#name : 'ZstdReadStream',
@@ -20,6 +20,7 @@ Class {
 		'stream',
 		'buffer',
 		'position',
+		'limit',
 		'inputEnded',
 		'closed'
 	],
@@ -39,7 +40,7 @@ ZstdReadStream class >> on: aBinaryReadStream maxSize: anInteger [
 ZstdReadStream >> atEnd [
 	"True when every byte of the frames was read"
 
-	position < buffer size ifTrue: [ ^ false ].
+	position < limit ifTrue: [ ^ false ].
 	^ self fill not
 ]
 
@@ -51,7 +52,7 @@ ZstdReadStream >> close [
 	closed := true.
 	stream ifNotNil: [ :each | each abandon ].
 	buffer := ByteArray new.
-	position := 0
+	position := limit := 0
 ]
 
 { #category : 'private' }
@@ -105,10 +106,11 @@ ZstdReadStream >> fill [
 ZstdReadStream >> nextOutput [
 	"Make the next piece of output my buffer, feeding and waiting for the jobs as needed: false at the end"
 
-	| chunk |
+	| count |
+	buffer size = 0 ifTrue: [ buffer := ByteArray new: ZstdJobStream takeUnit ].
 	[
-	(chunk := stream takeChunk) ifNotNil: [
-		buffer := chunk.
+	(count := stream takeInto: buffer at: 1) > 0 ifTrue: [
+		limit := count.
 		position := 0.
 		^ true ].
 	[ inputEnded not and: [ stream jobs size < 2 ] ] whileTrue: [ self feed ].
@@ -144,7 +146,7 @@ ZstdReadStream >> maxSize [
 ZstdReadStream >> next [
 	"The next byte, or nil at the end"
 
-	position < buffer size ifFalse: [ self fill ifFalse: [ ^ nil ] ].
+	position < limit ifFalse: [ self fill ifFalse: [ ^ nil ] ].
 	position := position + 1.
 	^ buffer at: position
 ]
@@ -153,18 +155,27 @@ ZstdReadStream >> next [
 ZstdReadStream >> next: anInteger [
 	"The next anInteger bytes (fewer at the end), as a ByteArray"
 
-	| answer index |
+	| answer count |
 	answer := ByteArray new: anInteger.
+	count := self readInto: answer startingAt: 1 count: anInteger.
+	^ count = anInteger
+		  ifTrue: [ answer ]
+		  ifFalse: [ answer copyFrom: 1 to: count ]
+]
+
+{ #category : 'reading' }
+ZstdReadStream >> readInto: aByteArray startingAt: start count: anInteger [
+	"Read the next anInteger bytes (fewer at the end) into aByteArray from start on: the count read"
+
+	| index |
 	index := 0.
-	[ index < anInteger and: [ position < buffer size or: [ self fill ] ] ] whileTrue: [
+	[ index < anInteger and: [ position < limit or: [ self fill ] ] ] whileTrue: [
 		| n |
-		n := anInteger - index min: buffer size - position.
-		answer replaceFrom: index + 1 to: index + n with: buffer startingAt: position + 1.
+		n := anInteger - index min: limit - position.
+		aByteArray replaceFrom: start + index to: start + index + n - 1 with: buffer startingAt: position + 1.
 		index := index + n.
 		position := position + n ].
-	^ index = anInteger
-		  ifTrue: [ answer ]
-		  ifFalse: [ answer copyFrom: 1 to: index ]
+	^ index
 ]
 
 { #category : 'reading' }
@@ -173,9 +184,9 @@ ZstdReadStream >> skip: anInteger [
 
 	| left |
 	left := anInteger.
-	[ left > 0 and: [ position < buffer size or: [ self fill ] ] ] whileTrue: [
+	[ left > 0 and: [ position < limit or: [ self fill ] ] ] whileTrue: [
 		| n |
-		n := left min: buffer size - position.
+		n := left min: limit - position.
 		position := position + n.
 		left := left - n ]
 ]
@@ -187,7 +198,7 @@ ZstdReadStream >> setSource: aBinaryReadStream maxSize: anInteger [
 	maxSize := anInteger.
 	windowLogMax := 0.
 	buffer := ByteArray new.
-	position := 0.
+	position := limit := 0.
 	inputEnded := false.
 	closed := false
 ]
@@ -203,9 +214,8 @@ ZstdReadStream >> upToEnd [
 	"Every byte left, as one ByteArray: the rest of the input is fed to the jobs and their output answered at the end, allocated once (as Zstd decompress:maxSize: does)"
 
 	| rest answer |
-	rest := buffer copyFrom: position + 1 to: buffer size.
-	buffer := ByteArray new.
-	position := 0.
+	rest := buffer copyFrom: position + 1 to: limit.
+	position := limit := 0.
 	closed ifTrue: [ ^ rest ].
 	self ensureStream.
 	answer := self guard: [ self drainPrefixedBy: rest ].

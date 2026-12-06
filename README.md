@@ -7,7 +7,7 @@ The plugin contains zstd itself (compression, decompression and zstd's own worke
 ## Requirements
 
 - Pharo 12, 13, 14 or 15, 64-bit;
-- a VM with the `ZstdPlugin` and the `AsyncJobsPlugin` (the VMs of massimo-nocentini/pharo-vm, natively and on WebAssembly);
+- a VM with the `ZstdPlugin` whose `primitiveStreamTake` takes a count (pharo-vm `pharo-12-zstd` 93cfc5394 and later) and the `AsyncJobsPlugin` (the VMs of massimo-nocentini/pharo-vm, natively and on WebAssembly);
 - the group `Async` of [vm-plugins-primitives.st](https://github.com/massimo-nocentini/vm-plugins-primitives.st) (the packages `VM-Plugins-Services` and `AsyncJobs`: the image's half of the asynchronous jobs), which the baseline loads.
 
 ## Loading
@@ -66,7 +66,8 @@ Each of these answers an `AsyncJob` (package `AsyncJobs`) whose result is the By
 ```
 
 - `ZstdWriteStream` gathers its input into chunks of 1 MiB, each compressed by a job, with at most two in flight. The output of a job is written to the target by the writing process when the job ends. `close` ends the frame, writes the rest and frees the stream; the target is not closed.
-- `ZstdReadStream` reads its source 1 MiB at a time, each chunk decompressed by a job, with at most two in flight. It understands `next`, `next:`, `skip:`, `upToEnd`, `atEnd` and `close`, and `windowLogMax:` (10 .. 27) caps the window that a frame may ask for. An input that ends inside a frame signals the `ZstdError` -2004.
+- `ZstdReadStream` reads its source 1 MiB at a time, each chunk decompressed by a job, with at most two in flight. It takes the output 256 KiB at a time into one buffer of its own. It understands `next`, `next:`, `readInto:startingAt:count:` (into a ByteArray the reader owns: nothing is allocated), `skip:`, `upToEnd`, `atEnd` and `close`, and `windowLogMax:` (10 .. 27) caps the window that a frame may ask for. An input that ends inside a frame signals the `ZstdError` -2004.
+- For outputs of tens of megabytes, `readInto:startingAt:count:` keeps the image the most responsive. A one-shot answer (`decompress:maxSize:`, `upToEnd`) is one ByteArray of the whole size, and allocating it holds the VM thread (9-23 ms for 47 MB here) and can start a collection of old space.
 
 ## Lifecycle
 
@@ -92,7 +93,16 @@ The plugin is built into the WebAssembly VMs, without zstd's workers (`Zstd maxW
 
 ## Benchmarks
 
-`ZstdBenchmark` (package `Zstd-Benchmarks`) holds the measurements of the gate G-A of the asynchronous jobs, and `scripts/gate-ga.st` runs them on the 46.8 MB `.sources` of Pharo 15 (see its header). Measured: a 1 ms ticker during a compression, a CPU-bound loop beside it, the round trips of the jobs, the calls that hold the VM thread, the decompressions, 4 workers, and `GZipWriteStream`. The numbers are in pharo-vm's `plugins/ZstdPlugin/README.md`.
+`ZstdBenchmark` (package `Zstd-Benchmarks`) holds the measurements of the gate G-A of the asynchronous jobs, and `scripts/gate-ga.st` runs them on the 46.8 MB `.sources` of Pharo 15 (see its header). It measures a 1 ms ticker during a compression, a CPU-bound loop beside it, the round trips of the jobs, the calls that hold the VM thread, the decompressions, 4 workers, and `GZipWriteStream`. The full table is in pharo-vm's `plugins/ZstdPlugin/README.md`.
+
+On 2026-12-06 the native VM of pharo-vm pharo-12-zstd ran them on Pharo 15, Linux x86_64 (Xeon Gold 6238R, 5 idle cores of one NUMA node, three runs each):
+
+- Level 3 of the 46.8 MB takes 189-191 ms by the jobs; the plugin's zstd alone in C takes 171-192 ms. It leaves a 1 ms ticker one priority above the caller at 95-100 % of its idle rate, against 17-23 % with `AsyncJobs threads: 0`.
+- A 200 ms Smalltalk loop beside it is 1.04-1.05x slower, and the compression is not slower. With `threads: 0` the compression takes twice as long.
+- The VM thread works 19.5-21 ms in all (no call longer than 1.5 ms).
+- With 4 workers it takes 74-80 ms, the ticker at 91-96 %.
+- Decompressing it: 92-99 ms one-shot (ticker 84-87 %), 92-99 ms with `upToEnd` (87-91 %), 53-54 ms read 1 MiB at a time with `readInto:startingAt:count:` (97-100 %).
+- `GZipWriteStream` takes 19.8 s on Pharo 15 and 1.9 s on Pharo 12 through the native ZipPlugin.
 
 ## Licence
 

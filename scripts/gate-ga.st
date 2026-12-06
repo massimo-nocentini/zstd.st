@@ -9,8 +9,8 @@ ZSTD_GATE_MODE threads (the pool, min(4, CPUs) threads) or slices (AsyncJobs thr
 stepper runs the steps on the VM thread); ZSTD_GATE_RUNS (3) runs of each; ZSTD_GATE_PARTS among
 IDLE (always), M1 (ticker during a level-3 compression), M2 (a CPU-bound loop of about 200 ms solo
 during the compression, which runs one priority above), M3 (the compression alone, and the round
-trips of jobs), M4 (the calls that hold the VM thread), M5 (decompression, one-shot and ZstdReadStream,
-with the ticker), M6 (level 3 with 4 zstd workers, with the ticker), M7 (GZipWriteStream). Every
+trips of jobs), M4 (the calls that hold the VM thread), M5 (decompression, one-shot, ZstdReadStream upToEnd and
+ZstdReadStream readInto:startingAt:count: 1 MiB at a time into one buffer, with the ticker), M6 (level 3 with 4 zstd workers, with the ticker), M7 (GZipWriteStream). Every
 result is a line 'RESULT <part> <mode> <name> <values...>'. Ends with Smalltalk quitPrimitive (never
 saves)."
 
@@ -79,7 +79,11 @@ report value: 'IDLE' value: 'ticksPer400ms' value: idle.
 	report value: 'M5' value: 'oneShotTicksPer400ms' value: (result collect: [ :each | each at: #ticksPer400ms ]).
 	result := (1 to: runs) collect: [ :i | Smalltalk garbageCollect. ZstdBenchmark readStreamWithTicker: compressed maxSize: sources size ].
 	report value: 'M5' value: 'readStreamMs' value: (result collect: [ :each | each at: #ms ]).
-	report value: 'M5' value: 'readStreamTicksPer400ms' value: (result collect: [ :each | each at: #ticksPer400ms ]) ].
+	report value: 'M5' value: 'readStreamTicksPer400ms' value: (result collect: [ :each | each at: #ticksPer400ms ]).
+	result := (1 to: runs) collect: [ :i | Smalltalk garbageCollect. ZstdBenchmark readStreamPiecesWithTicker: compressed maxSize: sources size ].
+	(result allSatisfy: [ :each | (each at: #outputSize) = sources size ]) ifFalse: [ say value: 'gate-ga: M5 pieces: WRONG SIZE' ].
+	report value: 'M5' value: 'readStreamPiecesMs' value: (result collect: [ :each | each at: #ms ]).
+	report value: 'M5' value: 'readStreamPiecesTicksPer400ms' value: (result collect: [ :each | each at: #ticksPer400ms ]) ].
 
 (parts includes: 'M6') ifTrue: [
 	result := (1 to: runs) collect: [ :i | Smalltalk garbageCollect. ZstdBenchmark compressWithTicker: sources level: 3 workers: 4 ].

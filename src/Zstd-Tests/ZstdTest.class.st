@@ -294,7 +294,7 @@ ZstdTest >> testMultipleFrames [
 { #category : 'tests' }
 ZstdTest >> testReadStream [
 
-	| bytes compressed stream |
+	| bytes compressed stream piece back count |
 	self requirePlugin.
 	bytes := self text: 2 * 1048576 + 100.
 	compressed := self compressWithoutSize: bytes.
@@ -311,6 +311,16 @@ ZstdTest >> testReadStream [
 	stream close.
 	self assert: stream isClosed.
 	self assert: (ZstdReadStream on: compressed readStream maxSize: bytes size) upToEnd equals: bytes.
+	"readInto:startingAt:count: into one buffer"
+	stream := ZstdReadStream on: compressed readStream maxSize: bytes size.
+	piece := ByteArray new: 300001.
+	back := WriteStream on: (ByteArray new: bytes size).
+	self assert: (stream readInto: piece startingAt: 2 count: 0) equals: 0.
+	[ (count := stream readInto: piece startingAt: 2 count: 300000) > 0 ] whileTrue: [
+		self assert: (count = 300000 or: [ stream atEnd ]).
+		back next: count putAll: piece startingAt: 2 ].
+	self assert: back contents equals: bytes.
+	self assert: (stream readInto: piece startingAt: 1 count: 10) equals: 0.
 	"a truncated input"
 	self
 		should: [ (ZstdReadStream on: (compressed copyFrom: 1 to: compressed size - 10) readStream maxSize: bytes size) upToEnd ]

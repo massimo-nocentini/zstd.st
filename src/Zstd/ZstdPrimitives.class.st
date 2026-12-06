@@ -3,7 +3,7 @@ I hold, on my class side, the 12 primitives of the `ZstdPlugin` of the VM (pharo
 
 - `primInfo`: an Array of 12 slots (protocol, `'ZstdPlugin 1.0'`, zstd's version number, min, max and default level, max workers, held bytes, the budget of held bytes, open streams, the largest synchronous input, the step unit), or nil without the plugin;
 - `primCompressBound:`, `primCompress:from:to:level:into:` and `primDecompress:from:to:into:` (synchronous, inputs of at most 256 KiB; they answer the size written, or a negative code), `primContentSize:from:to:` (the size the frames declare, -1 when one does not say, or a negative code);
-- `primCompressorNew:workers:checksum:pledgedSize:`, `primDecompressorNew:windowLogMax:` (a stream's handle), `primStreamSubmit:input:from:to:end:key:` (at most 1 MiB, copied: the id of the job of the `AsyncJobsPlugin` that works on it), `primStreamOutputSize:`, `primStreamTake:into:at:`, `primStreamFree:`;
+- `primCompressorNew:workers:checksum:pledgedSize:`, `primDecompressorNew:windowLogMax:` (a stream's handle), `primStreamSubmit:input:from:to:end:key:` (at most 1 MiB, copied: the id of the job of the `AsyncJobsPlugin` that works on it), `primStreamOutputSize:`, `primStreamTake:into:at:` (and `primStreamTake:into:at:count:`, at most that many bytes), `primStreamFree:`;
 - `primErrorName:`: the plugin's name of a negative code.
 
 The data's errors are answers (negative codes), not failures. A failure signals: `ZstdUnavailable` without the plugin, `ZstdError` for a bad argument, a read-only destination, a stale stream or one that cannot take more input; a submit beyond the VM's jobs or the plugin's budget signals what `AsyncJobsPrimitives signalSubmitFailure:in:` signals (`AsyncJobsLimit`, ...).
@@ -177,6 +177,14 @@ ZstdPrimitives class >> primStreamSubmit: handle input: source from: start to: s
 { #category : 'primitives' }
 ZstdPrimitives class >> primStreamTake: handle into: destination at: index [
 	"Copy (and free) as many bytes the stream handle made as fit into destination from index on: the count"
+
+	<primitive: 'primitiveStreamTake' module: 'ZstdPlugin' error: ec>
+	^ self failed: ec in: 'primitiveStreamTake'
+]
+
+{ #category : 'primitives' }
+ZstdPrimitives class >> primStreamTake: handle into: destination at: index count: anInteger [
+	"Copy (and free) at most anInteger of the bytes the stream handle made into destination from index on: the count"
 
 	<primitive: 'primitiveStreamTake' module: 'ZstdPlugin' error: ec>
 	^ self failed: ec in: 'primitiveStreamTake'

@@ -2,7 +2,7 @@
 I am one stream of the `ZstdPlugin` (a compressor or a decompressor), driven from the image: the facade `Zstd`, `ZstdWriteStream` and `ZstdReadStream` build on me. Each input chunk I am given (at most 1 MiB, copied by the plugin at the submit) becomes one `AsyncJob` of the stream's lane: natively the VM's pool runs it on a thread while the image keeps running; with `AsyncJobs threads: 0` and on WebAssembly the VM thread runs it in slices. The jobs of a stream run one at a time, in submit order. Their output stays in C memory until I take it into ByteArrays that the image allocates, in pieces of at most `takeUnit` bytes (256 KiB), so that no copy holds the VM thread long.
 
 - `submit:from:to:end:` submits a chunk (end: the last one); `jobs` are the jobs not yet waited for; `waitOldest` waits for the first (a failure of it signals the `ZstdError` of its code in the waiting process), `waitAll` for all;
-- `outputSize`, `takeChunk`, `takeInto:at:`, `takeScratch` take the output; `contents` (`contentsPrefixedBy:`) answers all of it as one ByteArray, allocated once, and `writeOutputTo:` writes it to a stream; the output stays in C memory until then, unless it grows above `heldOutputLimit` (64 MiB), when `spillIfLarge` moves it into the image;
+- `outputSize`, `takeChunk`, `takeInto:at:`, `takeInto:at:count:`, `takeScratch` take the output; `contents` (`contentsPrefixedBy:`) answers all of it as one ByteArray, allocated once, and `writeOutputTo:` writes it to a stream; the output stays in C memory until then, unless it grows above `heldOutputLimit` (64 MiB), when `spillIfLarge` moves it into the image;
 - `free` frees the stream (idempotent; the plugin cancels its jobs and frees its zstd context in a last job on the pool's thread); `abandon` also discards my jobs (an unwind: a terminated caller leaves no job);
 - `submitResultJob:from:to:` submits the last chunk as an `AsyncJob` whose owner is me and whose result is everything I made (`collectAsyncJob:`), for `Zstd compressAsync:level:` and `decompressAsync:maxSize:`; such a stream is freed when its result is collected or the job fails or is cancelled, and registers a `ZstdStreamFinalizer` (`registerFinalizer`), which frees it if the image drops the job without collecting its result.
 
@@ -77,7 +77,7 @@ ZstdJobStream class >> submitUnit [
 
 { #category : 'accessing' }
 ZstdJobStream class >> takeUnit [
-	"The largest piece of output taken or copied at once: 256 KiB, about 0.15 ms of memcpy here, 0.6 ms when the destination's pages are touched for the first time"
+	"The largest piece of output taken or copied at once (256 KiB), so that no single call holds the VM thread long"
 
 	^ 262144
 ]
@@ -246,7 +246,7 @@ ZstdJobStream >> contents [
 
 { #category : 'taking' }
 ZstdJobStream >> contentsPrefixedBy: aByteArray [
-	"aByteArray followed by everything made so far (and spilled), as one ByteArray allocated once: the spilled pieces and the output still in C memory are copied into it a piece of at most takeUnit bytes at a time, so that no single call holds the VM thread long"
+	"aByteArray followed by everything made so far (and spilled), as one ByteArray allocated once: the spilled pieces and the output still in C memory are copied into it a piece of at most takeUnit bytes at a time, so that no single call holds the VM thread long; the output in C memory goes straight into it (the plugin's memcpy)"
 
 	| held answer index |
 	held := self outputSize.
@@ -260,9 +260,8 @@ ZstdJobStream >> contentsPrefixedBy: aByteArray [
 	spilled := 0.
 	[ index <= answer size ] whileTrue: [
 		| count |
-		count := self takeScratch.
+		count := self takeInto: answer at: index count: self class takeUnit.
 		count = 0 ifTrue: [ ^ ZstdError signal: 'the zstd stream gave less output than it had' ].
-		self class timed: [ answer replaceFrom: index to: index + count - 1 with: scratch startingAt: 1 ].
 		index := index + count ].
 	^ answer
 ]
@@ -311,6 +310,15 @@ ZstdJobStream >> takeInto: aByteArray at: index [
 	self checkSession.
 	handle ifNil: [ ^ 0 ].
 	^ self class timed: [ ZstdPrimitives primStreamTake: handle into: aByteArray at: index ]
+]
+
+{ #category : 'taking' }
+ZstdJobStream >> takeInto: aByteArray at: index count: anInteger [
+	"Copy at most anInteger bytes of the output into aByteArray from index on: the count"
+
+	self checkSession.
+	handle ifNil: [ ^ 0 ].
+	^ self class timed: [ ZstdPrimitives primStreamTake: handle into: aByteArray at: index count: anInteger ]
 ]
 
 { #category : 'taking' }

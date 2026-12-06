@@ -3,7 +3,7 @@ I measure Zstd for the gate G-A of the asynchronous jobs (pharo-vm, `plugins/Zst
 
 - `ticksDuring:` runs a block in the active process while a ticker, one priority above it, counts 1 ms Delays: the ticks per 400 ms tell how much the image could run meanwhile (`idleTicks:` is the baseline: a plain Delay);
 - `vmThreadNanoseconds`: the CPU time of the VM thread (Linux: `/proc/thread-self/schedstat`, read by a file primitive on the VM thread), nil elsewhere;
-- `compressWithTicker:level:workers:` (M1, M6), `decompressWithTicker:` and `readStreamWithTicker:` (M5): the wall time and the ticks;
+- `compressWithTicker:level:workers:` (M1, M6), `decompressWithTicker:maxSize:` and `readStreamWithTicker:maxSize:` (M5), and `readStreamPiecesWithTicker:maxSize:` (M5 without an answer of the whole size: `readInto:startingAt:count:` 1 MiB at a time into one buffer): the wall time and the ticks;
 - `busyLoop:` a CPU-bound Smalltalk loop (`busyIterationsFor:` calibrates it to a duration); `concurrent:level:workers:iterations:` (M2): the compression in a process one priority above the active one while the active process runs the loop, both timed;
 - `pausesOf:` (M4): the calls that held the VM thread during a block (`ZstdJobStream recordPausesDuring:`), their sum and their longest, and the VM thread's CPU time;
 - `probeRoundTrip:` and `probePipelined:` (M3): the round trip of an `AsyncJobs probe: #noop`, one at a time and many in flight; `zstdRoundTrip:` and `zstdPipelined:` the same with jobs of a zstd stream (one byte each);
@@ -158,6 +158,23 @@ ZstdBenchmark class >> readStreamWithTicker: compressed maxSize: maxSize [
 	| answer |
 	answer := self ticksDuring: [ (ZstdReadStream on: compressed readStream maxSize: maxSize) upToEnd ].
 	answer at: #outputSize put: (answer removeKey: #value) size.
+	^ answer
+]
+
+{ #category : 'responsiveness' }
+ZstdBenchmark class >> readStreamPiecesWithTicker: compressed maxSize: maxSize [
+	"M5, without one answer of the whole size: a ZstdReadStream read 1 MiB at a time into one buffer (readInto:startingAt:count:) until its end, with the ticker; #outputSize is the bytes read"
+
+	| answer |
+	answer := self ticksDuring: [
+		          | stream total piece count |
+		          stream := ZstdReadStream on: compressed readStream maxSize: maxSize.
+		          piece := ByteArray new: 1048576.
+		          total := 0.
+		          [ (count := stream readInto: piece startingAt: 1 count: piece size) > 0 ] whileTrue: [ total := total + count ].
+		          stream close.
+		          total ].
+	answer at: #outputSize put: (answer removeKey: #value).
 	^ answer
 ]
 
