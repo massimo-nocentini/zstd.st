@@ -18,6 +18,10 @@ job := Zstd compressAsync: bytes level: 3.             ""an AsyncJob: job wait a
 Without the plugin, everything but `isAvailable` signals `ZstdUnavailable`: there is no zstd in Smalltalk. The errors of the data signal `ZstdError` (`code` -1001 .. -1999 for zstd's, -2001 .. for the plugin's; see `ZstdError`); a synchronous form or a stream of an earlier session of the image signals `ZstdStale`, a `ZstdError` too. Only the `AsyncJob` of the `...Async:` forms signals the errors of AsyncJobs (`AsyncJobFailed`, `AsyncJobCancelled`, `AsyncJobStale`).
 
 The synchronous forms that use jobs (`compress:...` and `decompress:maxSize:` beyond the synchronous sizes, `ZstdWriteStream>>#close`) cancel and discard their jobs and free their stream when the caller unwinds or is terminated: they leave no job behind. The jobs of the `...Async:` forms belong to whoever holds them.
+
+What the plugin holds in C (inputs, outputs not yet taken, zstd's contexts) counts against one budget (`info at: #budget`: 2 GiB natively, 256 MiB on WebAssembly); beyond it a submit or a step fails with -2002. With `workers:` the budget counts zstd's estimate of each worker's context, which is short of what zstd's multithreaded compressor holds at the low levels (at level 3 with 1 to 4 workers 43-98 MB held, 7-18 MB counted): a known undercount, documented and left for later.
+
+For an output of tens of megabytes read a `ZstdReadStream` into a buffer of your own (`readInto:startingAt:count:`): a one-shot answer is one ByteArray of the whole size, and allocating it holds the VM thread and can start a global collection (gate G-A's M5: 40-43 % of a ticker's idle rate for a 47 MB answer after a global GC, 97-100 % read 1 MiB at a time).
 "
 Class {
 	#name : 'Zstd',

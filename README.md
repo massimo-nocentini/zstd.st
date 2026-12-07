@@ -7,7 +7,7 @@ The plugin contains zstd itself (compression, decompression and zstd's own worke
 ## Requirements
 
 - Pharo 12, 13, 14 or 15, 64-bit;
-- a VM with the `ZstdPlugin` whose `primitiveStreamTake` takes a count (pharo-vm `pharo-12-zstd` 93cfc5394 and later) and the `AsyncJobsPlugin` (the VMs of massimo-nocentini/pharo-vm, natively and on WebAssembly);
+- a VM with the `ZstdPlugin` whose `primitiveStreamTake` takes a count and the `AsyncJobsPlugin`: the VMs of massimo-nocentini/pharo-vm's `pharo-12` since its Phase 2 (`pharo-12-zstd` 93cfc5394 and later), natively and on WebAssembly;
 - the group `Async` of [vm-plugins-primitives.st](https://github.com/massimo-nocentini/vm-plugins-primitives.st) (the packages `VM-Plugins-Services` and `AsyncJobs`: the image's half of the asynchronous jobs), which the baseline loads.
 
 ## Loading
@@ -69,6 +69,12 @@ Each of these answers an `AsyncJob` (package `AsyncJobs`) whose result is the By
 - `ZstdReadStream` reads its source 1 MiB at a time, each chunk decompressed by a job, with at most two in flight. It takes the output 256 KiB at a time into one buffer of its own. It understands `next`, `next:` (a count above 4 MiB is read in pieces: a huge count on a short stream allocates what the frames hold), `readInto:startingAt:count:` (into a ByteArray the reader owns: nothing is allocated), `skip:`, `upToEnd`, `atEnd` and `close`, and `windowLogMax:` (10 .. 27) caps the window that a frame may ask for. An input that ends inside a frame signals the `ZstdError` -2004. Once read to its end, a reader answers the end in any later session of the image too.
 - For outputs of tens of megabytes, `readInto:startingAt:count:` keeps the image the most responsive. A one-shot answer (`decompress:maxSize:`, `upToEnd`) is one ByteArray of the whole size, and allocating it holds the VM thread (9-23 ms for 47 MB here) and can start a collection of old space.
 
+### The budget of held C memory
+
+Everything the plugin holds in C (inputs not yet worked on, outputs not yet taken, zstd's contexts) counts against one budget shared by every stream: 2 GiB natively, 256 MiB on WebAssembly (`Zstd info at: #budget`, `#heldBytes`). A submit or a step beyond it fails with -2002. A compressor with `workers:` reserves zstd's estimate of its context, once per worker and once for itself, for the pledged size when it is known.
+
+That estimate is short of what zstd's multithreaded compressor really holds at the low levels: at level 3 with 1 to 4 workers a compressor holds 43-98 MB while 7-18 MB are counted (zstd 1.6.0 has no estimate for it). So with `workers:` the plugin can hold more C memory than `#heldBytes` says; size compressions with workers that run at once by the real figures. This is documented and left for later (decision D6 of pharo-vm's Phase 2); WebAssembly has no workers.
+
 ## Lifecycle
 
 - The forms that wait for their jobs (`compress:...` and `decompress:maxSize:` above the synchronous sizes, `ZstdWriteStream>>#close`, the reads of `ZstdReadStream`) clean up when their caller unwinds or is terminated: they cancel and discard their jobs and free their stream, so they leave no job behind. The jobs of the `...Async:` forms belong to whoever holds them.
@@ -105,6 +111,11 @@ On 2026-12-06 the native VM of pharo-vm pharo-12-zstd ran them on Pharo 15, Linu
 - With 4 workers it takes 74-80 ms, the ticker at 91-96 %.
 - Decompressing it: 92-99 ms one-shot (ticker 84-87 %), 92-99 ms with `upToEnd` (87-91 %), 53-54 ms read 1 MiB at a time with `readInto:startingAt:count:` (97-100 %).
 - `GZipWriteStream` takes 19.8 s on Pharo 15 and 1.9 s on Pharo 12 through the native ZipPlugin.
+
+The gate passed M1, M2, M3's compression time and round trip, M4 and M6, and missed two measures, which the user accepted on 2026-12-06:
+
+- **M3 pipelined: 5.6-7.4 µs per job against at most 3 µs** with 10,000 jobs in flight. The submit primitive takes 2.4-3.3 µs, and the image's `AsyncJobs` about 3 µs more (the `AsyncJob`, its registration, its delivery): 0.15 % of a zstd job of 1 MiB.
+- **M5: a one-shot decompression of the 47 MB answer keeps the ticker at 84-91 % after M1-M4, and at 40-43 % cold** (against at least 90 %): allocating the answer grows old space and runs a global GC on the VM thread, and under the VM's GC policy (pharo-vm `docs/GC.md`) a global GC gives that space back, so every one-shot call after one is cold. Reading the stream with `readInto:startingAt:count:` into one buffer keeps the ticker at 97-100 %: do so for outputs of tens of megabytes.
 
 ## Licence
 
